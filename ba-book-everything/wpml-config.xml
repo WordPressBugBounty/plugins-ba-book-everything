@@ -18,6 +18,9 @@
         <custom-field action="copy-once">categories</custom-field>
         <custom-field action="copy-once">images</custom-field>
         <custom-field action="copy-once">deposit_fixed</custom-field>
+        <custom-field action="copy-once">deposit_fixed_per_guest</custom-field>
+        <custom-field action="copy-once">use_main_age_only_for_min_guests</custom-field>
+        <custom-field action="copy-once">min_guests</custom-field>
         <custom-field action="copy-once">prices</custom-field>
         <custom-field action="copy-once">discount</custom-field>
         <custom-field action="copy-once">fees</custom-field>

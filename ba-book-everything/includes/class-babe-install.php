@@ -21,6 +21,12 @@ class BABE_Install {
     static $saved_demo_images = [];
 
     public static ?array $related_plugins = null;
+
+    // DB version set by wpml_complete_translations()
+    private static $babe_wpml_translations_db_version = '1.8.36';
+
+    // lock of wpml_complete_translations()
+    private static $wpml_translations_lock = 'babe_wpml_complete_translations_lock';
     
 //////////////////////////////
     /**
@@ -413,11 +419,93 @@ ADD KEY is_default (is_default)" );
             delete_option('BABE_db_upgrading');
         }
 
+        if (
+            version_compare( $babe_db_version, self::$babe_wpml_translations_db_version, '<' )
+            && self::wpml_translations_lock()
+        ){
+            // WPML and the plugin's taxonomies are ready only later in the request
+            add_action( 'wp_loaded', array( __CLASS__, 'wpml_complete_translations' ), 10 );
+            add_action( 'wp_loaded', array( __CLASS__, 'wpml_translations_upgraded' ), 20 );
+        }
+
         // just reset
         delete_option('BABE_db_upgrading');
 
         self::schedule_events();
    	}
+
+//////////////////////////////
+    /**
+     * Adds the original's data to WPML translations made with the Translation Dashboard
+     * before the plugin copied it there. Without it, a translated booking object uses
+     * the translated services, fees and places, and they have no price type or address.
+     * Every processed translation gets a mark, so a stopped request is continued by the next one.
+     *
+     * @return void
+     */
+    public static function wpml_complete_translations(): void {
+
+        global $wpdb;
+
+        if ( ! BABE_Functions::is_wpml_active() ) {
+            return;
+        }
+
+        $element_types = array_map(
+            static function ( $post_type ) { return 'post_' . $post_type; },
+            BABE_CMB2_admin::get_wpml_cloned_post_types()
+        );
+
+        $post_ids = $wpdb->get_col( $wpdb->prepare(
+            "SELECT tr.element_id
+            FROM {$wpdb->prefix}icl_translations tr
+            LEFT JOIN {$wpdb->postmeta} pm ON pm.post_id = tr.element_id AND pm.meta_key = %s
+            WHERE tr.element_type IN (" . implode( ', ', array_fill( 0, count( $element_types ), '%s' ) ) . ")
+            AND tr.source_language_code IS NOT NULL
+            AND tr.element_id IS NOT NULL
+            AND pm.meta_id IS NULL",
+            array_merge( [ BABE_CMB2_admin::$wpml_cloned_meta_key ], $element_types )
+        ) );
+
+        foreach ( (array) $post_ids as $post_id ) {
+            BABE_CMB2_admin::wpml_translation_completed( (int) $post_id );
+        }
+    }
+
+//////////////////////////////
+    /**
+     * Takes the lock of wpml_complete_translations().
+     * add_option() fails if the option exists, so only one request runs it.
+     * A lock older than 10 minutes is left by a stopped request and is taken again.
+     *
+     * @return bool
+     */
+    private static function wpml_translations_lock(): bool {
+
+        if ( add_option( self::$wpml_translations_lock, time(), '', false ) ) {
+            return true;
+        }
+
+        if ( time() - (int) get_option( self::$wpml_translations_lock ) < 10 * MINUTE_IN_SECONDS ) {
+            return false;
+        }
+
+        update_option( self::$wpml_translations_lock, time(), false );
+
+        return true;
+    }
+
+//////////////////////////////
+    /**
+     * Saves the DB version after wpml_complete_translations() and removes its lock.
+     *
+     * @return void
+     */
+    public static function wpml_translations_upgraded(): void {
+
+        update_option( 'BABE_db_version', self::$babe_wpml_translations_db_version );
+        delete_option( self::$wpml_translations_lock );
+    }
 
 //////////////////////////////
     /**

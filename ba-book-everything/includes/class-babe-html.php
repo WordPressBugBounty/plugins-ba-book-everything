@@ -3435,6 +3435,11 @@ class BABE_html {
             $meeting_points_arr = BABE_Post_types::get_post_meeting_points($post);
             $meeting_point_id = isset($item['meta']['booking_meeting_point']) ? (int)$item['meta']['booking_meeting_point'] : '';
 
+            // an order made before the place was translated keeps the ID of the original place
+            if ( $meeting_point_id && !isset($meeting_points_arr[$meeting_point_id]) ){
+                $meeting_point_id = BABE_Functions::get_id_in_post_language( $meeting_point_id, BABE_Post_types::$mpoints_post_type, (int)$post['ID'] );
+            }
+
             if (
                 $meeting_point_id
                 && isset($meeting_points_arr[$meeting_point_id])

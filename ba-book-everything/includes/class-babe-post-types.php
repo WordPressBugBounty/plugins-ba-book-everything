@@ -1773,6 +1773,7 @@ class BABE_Post_types {
         }
             
         $ids = array_map( 'intval', (array)$post['services']);
+        $ids = BABE_Functions::get_ids_in_post_language( $ids, self::$service_post_type, (int) $post['ID'] );
 
         ////
         $query = "SELECT * 
@@ -1901,6 +1902,7 @@ class BABE_Post_types {
         $ids = (array)$post['fees'];
 
         $ids = array_map( 'intval', $ids );
+        $ids = BABE_Functions::get_ids_in_post_language( $ids, self::$fee_post_type, (int) $post['ID'] );
         ////
         $query = "SELECT * 
         FROM ".$wpdb->posts." posts
@@ -2122,13 +2124,16 @@ class BABE_Post_types {
             return $output;
         }
 
+        // the object's ID to get the places in its language
+        $post_id = (int) ( $post['ID'] ?? 0 );
+
         foreach($post['meeting_points'] as $meeting_point){
 
             if ( empty($meeting_point['place']) ){
                 continue;
             }
 
-            $place_id = $meeting_point['place'];
+            $place_id = BABE_Functions::get_id_in_post_language( (int) $meeting_point['place'], self::$mpoints_post_type, $post_id );
             $address_arr = get_post_meta($place_id, 'address', true);
             $description = get_post_meta($place_id, 'description', true);
             $lat = isset($address_arr['latitude']) ? $address_arr['latitude'] : 0;

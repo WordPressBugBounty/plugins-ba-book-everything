@@ -281,31 +281,31 @@ class BABE_Emails {
         $customer_html .= '
 	            <tr>
 		            <td class="customer_field_label">'.__('Inquiry about', 'ba-book-everything').'</td>
-		            <td class="customer_field_content">'.$babe_post['post_title'].'</td>
+		            <td class="customer_field_content">'.esc_html($babe_post['post_title']).'</td>
 	            </tr>
 	            ';
         $customer_html .= '
 	            <tr>
 		            <td class="customer_field_label">'.__('Dates', 'ba-book-everything').'</td>
-		            <td class="customer_field_content">'.$dates.'</td>
+		            <td class="customer_field_content">'.esc_html($dates).'</td>
 	            </tr>
 	            ';
         $customer_html .= '
 	            <tr>
 		            <td class="customer_field_label">'.__('User name', 'ba-book-everything').'</td>
-		            <td class="customer_field_content">'.$user_name.'</td>
+		            <td class="customer_field_content">'.esc_html($user_name).'</td>
 	            </tr>
 	            ';
         $customer_html .= '
 	            <tr>
 		            <td class="customer_field_label">'.__('User email', 'ba-book-everything').'</td>
-		            <td class="customer_field_content">'.$user_email.'</td>
+		            <td class="customer_field_content">'.esc_html($user_email).'</td>
 	            </tr>
 	            ';
         $customer_html .= '
 	            <tr>
 		            <td class="customer_field_label">'.__('User message', 'ba-book-everything').'</td>
-		            <td class="customer_field_content">'.$user_message.'</td>
+		            <td class="customer_field_content">'.esc_html($user_message).'</td>
 	            </tr>
 	            ';
         $customer_html .= apply_filters('babe_admin_email_request_booking_customer_extra_fields_html', '', $request_data, $booking_obj_id);
@@ -818,7 +818,10 @@ class BABE_Emails {
         
         $body .= BABE_html_emails::email_get_row_title( BABE_Settings::$settings['email_new_customer_created_title'] );
         
-        $body .= BABE_html_emails::email_get_row_content(sprintf( BABE_Settings::$settings['email_new_customer_created_message'], $new_customer_data['first_name'].' '.$new_customer_data['last_name']));
+        $body .= BABE_html_emails::email_get_row_content(sprintf(
+            BABE_Settings::$settings['email_new_customer_created_message'],
+            esc_html($new_customer_data['first_name'].' '.$new_customer_data['last_name'])
+        ));
 
         $body .= BABE_html_emails::email_get_row_content(BABE_html_emails::email_array_wrapper($customer_details));
 

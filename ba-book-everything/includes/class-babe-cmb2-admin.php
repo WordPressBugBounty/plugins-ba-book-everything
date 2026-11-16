@@ -27,6 +27,12 @@ class BABE_CMB2_admin {
     // transient name prefixes (+ order_id) of the manual order total errors in the order edit form
     private static $total_amount_override_error_transient  = 'babe_order_total_amount_override_error_';
     private static $price_adjustment_title_error_transient = 'babe_price_adjustment_title_error_';
+
+    // meta of WordPress and WPML that belongs to each post, it is not added to a saved translation
+    private static $wpml_not_cloned_meta = '/^(_edit_|_wp_|_wpml_|_icl_|_last_translation_edit_mode|copied_media_ids|referenced_media_ids)/';
+
+    // meta key that marks a translation the original's data was already copied to
+    public static $wpml_cloned_meta_key = '_babe_wpml_cloned';
     
 //////////////////////////////
     /**
@@ -74,6 +80,8 @@ class BABE_CMB2_admin {
         add_action( 'cmb2_save_post_fields_booking_obj_metabox', array( __CLASS__, 'update_booking_obj_post'), 10, 3 );
 
         add_action( 'wp_after_insert_post', array( __CLASS__, 'wpml_clone_post_meta_fields'), 10, 4 );
+        // priority 20: after WPML has copied the "copy-once" custom fields
+        add_action( 'wpml_pro_translation_completed', array( __CLASS__, 'wpml_translation_completed'), 20, 1 );
         
         add_action( 'cmb2_admin_init', array( __CLASS__, 'coupon_metabox' ), 10, 1);
         add_filter( 'cmb2_render_coupon_usage', array( __CLASS__, 'cmb2_coupon_usage'), 10, 5 );
@@ -4189,13 +4197,7 @@ class BABE_CMB2_admin {
                 $post_before !== null
                 || $update
                 || empty($_GET['trid'])
-                || !in_array($post->post_type, [
-                    BABE_Post_types::$booking_obj_post_type,
-                    BABE_Post_types::$faq_post_type,
-                    BABE_Post_types::$service_post_type,
-                    BABE_Post_types::$mpoints_post_type,
-                    BABE_Post_types::$fee_post_type,
-                ], false)
+                || !in_array($post->post_type, self::get_wpml_cloned_post_types(), true)
                 || !class_exists('SitePress')
                 || !function_exists('wpml_get_term_translation_util')
         ){
@@ -4207,8 +4209,6 @@ class BABE_CMB2_admin {
         if ( !$master_post_id ){
             return;
         }
-
-        global $wpdb;
 
         /*
         $master_post = get_post($master_post_id);
@@ -4223,7 +4223,6 @@ class BABE_CMB2_admin {
         */
 
         $lang = apply_filters( 'wpml_current_language', null );
-        $default_lang = apply_filters('wpml_default_language', null );
 
         // clone terms
         $taxonomies = get_post_taxonomies( $master_post_id );
@@ -4235,55 +4234,184 @@ class BABE_CMB2_admin {
             wp_set_object_terms( $post_id, $translated_terms, $tax );
         }
 
+        self::wpml_clone_booking_data( $master_post_id, (int) $post_id, (string) $lang, true );
+    }
+
+//////////////////////////////
+    /**
+     * Fires when WPML saves a translation made outside the "+" screen
+     * (Translation Dashboard, translation editors). WPML copies only the meta
+     * from wpml-config.xml, so the rest is added here.
+     * Also called by BABE_Install::wpml_complete_translations() for translations made before.
+     *
+     * @param int $post_id translated post ID
+     * @return void
+     */
+    public static function wpml_translation_completed( int $post_id ): void {
+
+        $post = get_post( $post_id );
+
+        if (
+            ! $post
+            || ! class_exists( 'SitePress' )
+            || ! in_array( $post->post_type, self::get_wpml_cloned_post_types(), true )
+        ) {
+            return;
+        }
+
+        $language_details = apply_filters( 'wpml_element_language_details', null, [
+            'element_id'   => $post->ID,
+            'element_type' => $post->post_type,
+        ] );
+
+        if ( empty( $language_details->trid ) || empty( $language_details->language_code ) ) {
+            return;
+        }
+
+        $master_post_id = (int) SitePress::get_original_element_id_by_trid( (int) $language_details->trid );
+
+        if ( ! $master_post_id || $master_post_id === (int) $post->ID ) {
+            return;
+        }
+
+        // the data was copied when the translation was saved the first time,
+        // so what the admin changed or removed in it later is kept.
+        // The calendar is the same for all translations, it is synced anyway
+        if ( get_post_meta( $post->ID, self::$wpml_cloned_meta_key, true ) ) {
+            BABE_Calendar_functions::sync_two_calendars( $master_post_id, (int) $post->ID );
+            return;
+        }
+
+        self::wpml_clone_booking_data( $master_post_id, (int) $post->ID, $language_details->language_code, false );
+    }
+
+//////////////////////////////
+    /**
+     * Copies meta, calendar and rates from the original post to its translation.
+     *
+     * @param int    $master_post_id original post ID
+     * @param int    $post_id        translated post ID
+     * @param string $lang           language code of the translation
+     * @param bool   $replace        true on the "+" screen: the new post gets an exact copy.
+     *                               false for a saved translation: only missing meta and
+     *                               rates are added, so nothing edited in it is lost
+     * @return void
+     */
+    private static function wpml_clone_booking_data( int $master_post_id, int $post_id, string $lang, bool $replace ): void {
+
+        // without the mark the data is copied when the translation is saved again
+        if ( ! self::wpml_clone_meta( $master_post_id, $post_id, $replace ) ) {
+            return;
+        }
+
+        update_post_meta( $post_id, self::$wpml_cloned_meta_key, 1 );
+
+        // clone calendar
+        BABE_Calendar_functions::sync_two_calendars($master_post_id, $post_id);
+
+        // a saved translation keeps its own rates
+        if ( ! $replace && ! empty( BABE_Prices::get_rates( $post_id ) ) ) {
+            return;
+        }
+
+        self::wpml_clone_rates( $master_post_id, $post_id, $lang );
+    }
+
+//////////////////////////////
+    /**
+     * Copies post meta from the original post to its translation.
+     *
+     * @param int  $master_post_id original post ID
+     * @param int  $post_id        translated post ID
+     * @param bool $replace        true: the translation's meta is replaced with the original's.
+     *                             false: only missing meta is added
+     * @return bool false if the translation has no category yet, so the meta is not copied
+     */
+    private static function wpml_clone_meta( int $master_post_id, int $post_id, bool $replace ): bool {
+
+        global $wpdb;
+
         // clone all post meta fields
         $sql = "SELECT meta_key, meta_value FROM {$wpdb->postmeta} WHERE post_id=%d";
 
         $meta_fields = $wpdb->get_results( $wpdb->prepare( $sql, $master_post_id ), ARRAY_A );
 
         if ( empty($meta_fields) ){
-            return;
+            return true;
         }
 
-        $wpdb->query( "DELETE " . $wpdb->prepare( "FROM {$wpdb->postmeta} WHERE post_id=%d", $post_id ) );
+        // meta keys like items_number_hotel end with the category slug,
+        // and a translated category may have another slug
+        $slug_from = self::get_post_category_slug( $master_post_id );
+        $slug_to   = self::get_post_category_slug( $post_id );
+
+        // the category is not translated yet, with the original slug
+        // the meta would not match the translation's category
+        if ( '' !== $slug_from && '' === $slug_to ) {
+            return false;
+        }
+
+        $rename = '' !== $slug_from && $slug_from !== $slug_to;
+
+        $existing_keys = [];
+
+        if ( $replace ) {
+            $wpdb->query( "DELETE " . $wpdb->prepare( "FROM {$wpdb->postmeta} WHERE post_id=%d", $post_id ) );
+        } else {
+            $existing_keys = array_flip( $wpdb->get_col(
+                $wpdb->prepare( "SELECT meta_key FROM {$wpdb->postmeta} WHERE post_id=%d", $post_id )
+            ) );
+        }
 
         $values = [];
         foreach ( $meta_fields as $post_meta ) {
+
+            $meta_key = $post_meta['meta_key'];
+
+            if ( $rename && str_ends_with( $meta_key, '_' . $slug_from ) ) {
+                $meta_key = substr( $meta_key, 0, -1 * strlen( $slug_from ) ) . $slug_to;
+            }
+
+            if (
+                ! $replace
+                && ( isset( $existing_keys[ $meta_key ] ) || preg_match( self::$wpml_not_cloned_meta, $meta_key ) )
+            ) {
+                continue;
+            }
+
             $values[] = $wpdb->prepare(
                 '( %d, %s, %s )',
                 $post_id,
-                $post_meta['meta_key'],
+                $meta_key,
                 $post_meta['meta_value']
             );
         }
 
-        $values = implode( ', ', $values );
-        $wpdb->query(
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            "INSERT INTO {$wpdb->postmeta} (post_id, meta_key, meta_value) VALUES {$values}"
-        );
-
-        clean_post_cache( $post );
-
-        // clone calendar
-        BABE_Calendar_functions::sync_two_calendars($master_post_id, $post_id);
-
-        // clone rates
-        // get age ids master => current
-        $ages_master_to_translated = [];
-        $ages_translated = get_terms( array(
-            'taxonomy' => BABE_Post_types::$ages_tax,
-            'hide_empty' => false,
-            'order' => 'ASC',
-            'orderby' => 'meta_value_num',
-            'meta_key' => 'menu_order',
-        ) );
-
-        if ( !empty($ages_translated) ){
-            foreach ( $ages_translated as $age_term ){
-                $original_term_id = apply_filters( 'wpml_object_id', (int)$age_term->term_id, BABE_Post_types::$ages_tax, true, $default_lang );
-                $ages_master_to_translated[$original_term_id] = (int)$age_term->term_id;
-            }
+        if ( ! empty( $values ) ) {
+            $values = implode( ', ', $values );
+            $wpdb->query(
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                "INSERT INTO {$wpdb->postmeta} (post_id, meta_key, meta_value) VALUES {$values}"
+            );
         }
+
+        clean_post_cache( $post_id );
+
+        return true;
+    }
+
+//////////////////////////////
+    /**
+     * Copies rates from the original post to its translation, with the age IDs of the translation's language.
+     *
+     * @param int    $master_post_id original post ID
+     * @param int    $post_id        translated post ID
+     * @param string $lang           language code of the translation
+     * @return void
+     */
+    private static function wpml_clone_rates( int $master_post_id, int $post_id, string $lang ): void {
+
+        $ages_master_to_translated = self::wpml_get_ages_map( $lang );
 
         $new_rates = [];
         $master_rates = BABE_Prices::get_rates($master_post_id);
@@ -4315,6 +4443,86 @@ class BABE_CMB2_admin {
         BABE_Prices::delete_rates_by_booking_obj_id($post_id);
         BABE_Prices::add_booking_obj_rates($post_id, $new_rates);
 
+    }
+
+//////////////////////////////
+    /**
+     * Age term IDs of the original language => age term IDs of $lang.
+     * Ages missing in $lang are created.
+     * The admin's current language can differ from $lang, so the original ages are selected from DB.
+     *
+     * @param string $lang language code
+     * @return int[]
+     */
+    private static function wpml_get_ages_map( string $lang ): array {
+
+        global $wpdb;
+
+        // without a language the ages would be created with an empty one,
+        // so the rates keep the original age IDs
+        if ( '' === $lang ) {
+            return [];
+        }
+
+        $ages = $wpdb->get_results( $wpdb->prepare(
+            "SELECT t.term_id, tt.term_taxonomy_id, tt.description
+            FROM {$wpdb->terms} t
+            INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_id = t.term_id
+            INNER JOIN {$wpdb->prefix}icl_translations tr ON tr.element_id = tt.term_taxonomy_id AND tr.element_type = %s
+            WHERE tt.taxonomy = %s AND tr.source_language_code IS NULL",
+            'tax_' . BABE_Post_types::$ages_tax,
+            BABE_Post_types::$ages_tax
+        ) );
+
+        BABE_Functions::wpml_get_translated_term_ids( $ages, $lang, BABE_Post_types::$ages_tax, true );
+
+        $output = [];
+        foreach ( (array) $ages as $age_term ) {
+            $output[ (int) $age_term->term_id ] = (int) apply_filters( 'wpml_object_id', (int) $age_term->term_id, BABE_Post_types::$ages_tax, true, $lang );
+        }
+
+        return $output;
+    }
+
+//////////////////////////////
+    /**
+     * Post types copied to a new WPML translation.
+     *
+     * @return string[]
+     */
+    public static function get_wpml_cloned_post_types(): array {
+
+        return [
+            BABE_Post_types::$booking_obj_post_type,
+            BABE_Post_types::$faq_post_type,
+            BABE_Post_types::$service_post_type,
+            BABE_Post_types::$mpoints_post_type,
+            BABE_Post_types::$fee_post_type,
+        ];
+    }
+
+//////////////////////////////
+    /**
+     * Category slug of the post as it is saved in DB.
+     * get_the_terms() is not used: WPML replaces the term with the one of the current language.
+     *
+     * @param int $post_id
+     * @return string
+     */
+    private static function get_post_category_slug( int $post_id ): string {
+
+        global $wpdb;
+
+        return (string) $wpdb->get_var( $wpdb->prepare(
+            "SELECT t.slug
+            FROM {$wpdb->term_relationships} tr
+            INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_taxonomy_id = tr.term_taxonomy_id
+            INNER JOIN {$wpdb->terms} t ON t.term_id = tt.term_id
+            WHERE tr.object_id = %d AND tt.taxonomy = %s
+            LIMIT 1",
+            $post_id,
+            BABE_Post_types::$categories_tax
+        ) );
     }
 
 //////////////////////////////    

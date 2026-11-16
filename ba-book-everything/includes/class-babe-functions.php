@@ -474,6 +474,52 @@ public static function pager($max_num_pages){
 
     /////////////////////////////////
     /**
+     * Replaces a post ID with its translation in the language of the given post.
+     * The post's language is used instead of the current one, so a booking object
+     * gets the same services, fees and places on the site and in the admin area.
+     *
+     * @param int    $id        ID saved in the post meta or in the order
+     * @param string $post_type post type of the ID
+     * @param int    $post_id   post that keeps the ID
+     *
+     * @return int the ID stays as it is if it has no translation
+     */
+    public static function get_id_in_post_language( int $id, string $post_type, int $post_id ): int {
+
+        $language_details = apply_filters( 'wpml_post_language_details', null, $post_id );
+
+        if ( ! is_array( $language_details ) || empty( $language_details['language_code'] ) ) {
+            return $id;
+        }
+
+        return (int) apply_filters( 'wpml_object_id', $id, $post_type, true, $language_details['language_code'] );
+    }
+
+    /////////////////////////////////
+    /**
+     * Replaces post IDs with their translations in the language of the given post,
+     * see get_id_in_post_language().
+     *
+     * @param int[]  $ids       IDs saved in the post meta or in the order
+     * @param string $post_type post type of the IDs
+     * @param int    $post_id   post that keeps the IDs
+     *
+     * @return int[] without duplicates, if an original and its translation were both saved
+     */
+    public static function get_ids_in_post_language( array $ids, string $post_type, int $post_id ): array {
+
+        $output = [];
+
+        foreach ( $ids as $id ) {
+            $translated_id            = self::get_id_in_post_language( (int) $id, $post_type, $post_id );
+            $output[ $translated_id ] = $translated_id;
+        }
+
+        return array_values( $output );
+    }
+
+    /////////////////////////////////
+    /**
      * @param object[] $terms
      * @param string   $lang
      * @param string   $taxonomy
@@ -659,7 +705,7 @@ public static function pager($max_num_pages){
                 '"', "'", '/', '|', '@', '%', '^', '&', '*', '?', '{', '}', '[', ']',
                 '!', '(', ')', '<', '>', '_', '=', '+', '-', '$', '#', '~', '\\',
             ],
-            '',
+            ' ',
             trim( $string )
         );
 

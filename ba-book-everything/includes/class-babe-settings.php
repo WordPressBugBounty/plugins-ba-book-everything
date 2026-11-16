@@ -41,6 +41,9 @@ class BABE_Settings {
     
     ///// general settings array
     public static $settings = [];
+
+    //// settings replaced by switch_language(), kept to put them back
+    private static $settings_before_switch = [];
     
 ///////////////////////////////////////    
 
@@ -60,7 +63,7 @@ class BABE_Settings {
 
     public static function init_settings(): void
     {
-        self::$settings = wp_parse_args( get_option(self::$option_name), self::get_default_settings() );
+        self::$settings = wp_parse_args( self::get_saved_settings(), self::get_default_settings() );
 
         self::$google_api_key = self::$settings['google_api'] ?: '';
 
@@ -72,6 +75,90 @@ class BABE_Settings {
             add_action( 'pre_get_posts', array( __CLASS__, 'show_unattached_media_only') );
             add_filter( 'ajax_query_attachments_args', array( __CLASS__, 'show_current_user_attachments'), 10, 1 );
         }
+    }
+
+    ////////////////////////////////////
+    /**
+     * Get saved settings of the current language.
+     * A language added after the plugin was installed has no settings yet,
+     * so the default language's settings are used until BA Settings are saved in it.
+     *
+     * @return array
+     */
+    private static function get_saved_settings(): array {
+
+        $saved = get_option( self::$option_name );
+
+        if ( ! empty( $saved ) && is_array( $saved ) ) {
+            return $saved;
+        }
+
+        // option names use two letters, and WPML may give a code like pt-br
+        $default_option_name = 'babe_settings_' . strtolower( substr( BABE_Functions::get_default_language(), 0, 2 ) );
+
+        if ( $default_option_name === self::$option_name ) {
+            return [];
+        }
+
+        $saved = get_option( $default_option_name );
+
+        if ( empty( $saved ) || ! is_array( $saved ) ) {
+            return [];
+        }
+
+        $page_options = apply_filters( 'babe_settings_page_options', [
+            'search_result_page',
+            'services_page',
+            'checkout_page',
+            'confirmation_page',
+            'terms_page',
+            'my_account_page',
+            'admin_confirmation_page',
+            'customer_confirmation_page',
+            'all_items_page',
+        ] );
+
+        foreach ( $page_options as $page_option ) {
+            if ( ! empty( $saved[ $page_option ] ) ) {
+                // the page in the current language, or the original page if it is not translated
+                $saved[ $page_option ] = (int) apply_filters( 'wpml_object_id', (int) $saved[ $page_option ], 'page', true );
+            }
+        }
+
+        return $saved;
+    }
+
+    ////////////////////////////////////
+    /**
+     * Switch settings to the current language after init,
+     * for example to send an email in the order's language.
+     *
+     * @return void
+     */
+    public static function switch_language(): void {
+
+        self::$settings_before_switch[] = [ self::$option_name, self::$settings ];
+
+        self::$option_name = 'babe_settings_' . BABE_Functions::get_current_language();
+
+        // add-ons add their own values to the settings on init, so the loaded array is kept
+        // and only the default and the saved values are replaced
+        self::$settings = array_merge( self::$settings, self::get_default_settings(), self::get_saved_settings() );
+    }
+
+    ////////////////////////////////////
+    /**
+     * Put back the settings replaced by switch_language().
+     *
+     * @return void
+     */
+    public static function restore_language(): void {
+
+        if ( empty( self::$settings_before_switch ) ) {
+            return;
+        }
+
+        [ self::$option_name, self::$settings ] = array_pop( self::$settings_before_switch );
     }
 
     ////////////////////////////////////

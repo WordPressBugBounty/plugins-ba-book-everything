@@ -38,6 +38,9 @@ class BABE_Order {
     // order_id => manual order total removed in the current request because the booking details were changed
     private static $total_amount_override_removed = [];
 
+    // WPML languages replaced by switch_locale_by_order_id(), kept to put them back
+    private static $languages_before_switch = [];
+
 
     public static function init() {
 
@@ -2206,6 +2209,9 @@ class BABE_Order {
 
         $services = !empty($arr['booking_services']) ? array_map('absint', (array)$arr['booking_services']) : [];
 
+        // an order made before the services were translated keeps the IDs of the original services
+        $services = BABE_Functions::get_ids_in_post_language( $services, BABE_Post_types::$service_post_type, $output['booking_obj_id'] );
+
         $mandatory_service_ids = BABE_Post_types::get_post_mandatory_service_ids(BABE_Post_types::get_post($arr['booking_obj_id']));
         if ( !empty($mandatory_service_ids) ){
             $services = array_merge($services, $mandatory_service_ids);
@@ -2213,7 +2219,12 @@ class BABE_Order {
 
         $available_service_ids = BABE_Post_types::get_post_service_ids(BABE_Post_types::get_post($arr['booking_obj_id']));
 
-        $service_qty = isset($arr['booking_service_qty']) && is_array($arr['booking_service_qty']) ? $arr['booking_service_qty'] : [];
+        $service_qty = [];
+        if ( isset($arr['booking_service_qty']) && is_array($arr['booking_service_qty']) ){
+            foreach( $arr['booking_service_qty'] as $service_id => $qty ){
+                $service_qty[ BABE_Functions::get_id_in_post_language( (int)$service_id, BABE_Post_types::$service_post_type, $output['booking_obj_id'] ) ] = $qty;
+            }
+        }
 
         $output['services'] = [];
 
@@ -2256,6 +2267,9 @@ class BABE_Order {
         }
 
         $output['fees'] = !empty($arr['booking_fees']) ? array_map('absint', (array)$arr['booking_fees']) : [];
+
+        // a fee of the original language and its translation must not be added both
+        $output['fees'] = BABE_Functions::get_ids_in_post_language( $output['fees'], BABE_Post_types::$fee_post_type, $output['booking_obj_id'] );
 
         $mandatory_fees = BABE_Post_types::get_post_mandatory_fee_ids(BABE_Post_types::get_post($arr['booking_obj_id']));
         if ( !empty($mandatory_fees) ){
@@ -3243,17 +3257,29 @@ class BABE_Order {
             wp_die();
         }
 
+        $booking_obj_id = (int)$_POST['post_id'];
+        $rules_cat = BABE_Booking_Rules::get_rule_by_obj_id( $booking_obj_id );
+
+        if ( $rules_cat['rules']['booking_mode'] !== 'request' ){
+            echo '';
+            wp_die();
+        }
+
         $date_from = BABE_Calendar_functions::isValidDate($_POST['date_from'], BABE_Settings::$settings['date_format']) ? $_POST['date_from'] : '';
         $date_to = !empty($_POST['date_to']) && BABE_Calendar_functions::isValidDate($_POST['date_to'], BABE_Settings::$settings['date_format']) ? $_POST['date_to'] : '';
 
         $dates = $date_from . ( $date_from && $date_to ? ' - ' . $date_to : '');
 
-        $booking_obj_id = (int)$_POST['post_id'];
-        $user_name = sanitize_text_field($_POST['user_name']);
         $user_email = sanitize_email($_POST['user_email']);
-        $user_message = sanitize_textarea_field($_POST['user_message']);
+        $user_name = BABE_Functions::clear_string_from_special_chars( sanitize_text_field($_POST['user_name']) );
+
+        $user_message = BABE_Functions::clear_string_from_special_chars(
+            sanitize_textarea_field($_POST['user_message'])
+        );
+
         parse_str($_POST['data'], $request_data);
         $request_data = array_map( 'sanitize_text_field', $request_data );
+        $request_data = array_map( [BABE_Functions::class, 'clear_string_from_special_chars'], $request_data );
 
         BABE_Emails::send_admin_email_request_booking(
             $booking_obj_id,
@@ -3272,18 +3298,22 @@ class BABE_Order {
         $order_locale = get_post_meta($order_id, '_locale', true);
 
         if ( !empty($order_locale) && $order_locale !== get_locale() ){
+            self::$languages_before_switch[] = apply_filters( 'wpml_current_language', null );
             switch_to_locale( $order_locale );
             do_action( 'wpml_switch_language', substr( $order_locale, 0, 2 ) );
-            BABE_Settings::init();
+            BABE_Settings::switch_language();
         }
     }
 
     public static function restore_locale_by_order_id($order_id){
-        $new_locale = restore_previous_locale();
-        if ( $new_locale ){
-            do_action( 'wpml_switch_language', substr( $new_locale, 0, 2 ) );
-            BABE_Settings::init();
+        restore_previous_locale();
+
+        if ( empty(self::$languages_before_switch) ){
+            return;
         }
+
+        do_action( 'wpml_switch_language', array_pop(self::$languages_before_switch) );
+        BABE_Settings::restore_language();
     }
        
 ///////////////////////////////////////

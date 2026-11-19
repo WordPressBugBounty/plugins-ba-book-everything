@@ -25,7 +25,15 @@
         <custom-field action="copy-once">discount</custom-field>
         <custom-field action="copy-once">fees</custom-field>
         <custom-field action="copy-once">custom_section</custom-field>
+        <custom-field action="translate">address</custom-field>
+        <custom-field action="translate">description</custom-field>
+        <custom-field action="translate">zero_price_display_value</custom-field>
     </custom-fields>
+    <custom-fields-texts>
+        <key name="address">
+            <key name="address" />
+        </key>
+    </custom-fields-texts>
     <taxonomies>
         <taxonomy translate="1" display-as-translated="1">categories</taxonomy>
         <taxonomy translate="1" display-as-translated="1">taxonomies_list</taxonomy>

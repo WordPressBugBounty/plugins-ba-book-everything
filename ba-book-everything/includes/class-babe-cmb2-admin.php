@@ -33,6 +33,12 @@ class BABE_CMB2_admin {
 
     // meta key that marks a translation the original's data was already copied to
     public static $wpml_cloned_meta_key = '_babe_wpml_cloned';
+
+    // meta keys ending with the category slug that WPML translates: prefix => translated keys of the value
+    private static $wpml_category_fields = [
+        'steps_'   => [ '*' => [ 'title', 'attraction' ] ],
+        'address_' => [ 'address' ],
+    ];
     
 //////////////////////////////
     /**
@@ -82,6 +88,7 @@ class BABE_CMB2_admin {
         add_action( 'wp_after_insert_post', array( __CLASS__, 'wpml_clone_post_meta_fields'), 10, 4 );
         // priority 20: after WPML has copied the "copy-once" custom fields
         add_action( 'wpml_pro_translation_completed', array( __CLASS__, 'wpml_translation_completed'), 20, 1 );
+        add_filter( 'wpml_config_array', array( __CLASS__, 'wpml_config_category_fields' ) );
         
         add_action( 'cmb2_admin_init', array( __CLASS__, 'coupon_metabox' ), 10, 1);
         add_filter( 'cmb2_render_coupon_usage', array( __CLASS__, 'cmb2_coupon_usage'), 10, 5 );
@@ -4274,6 +4281,9 @@ class BABE_CMB2_admin {
             return;
         }
 
+        // WPML saves the translated fields under the original's meta keys
+        self::wpml_move_category_fields( $master_post_id, (int) $post->ID );
+
         // the data was copied when the translation was saved the first time,
         // so what the admin changed or removed in it later is kept.
         // The calendar is the same for all translations, it is synced anyway
@@ -4523,6 +4533,108 @@ class BABE_CMB2_admin {
             $post_id,
             BABE_Post_types::$categories_tax
         ) );
+    }
+
+//////////////////////////////
+    /**
+     * Adds the fields with the category slug in the meta key to the WPML config,
+     * wpml-config.xml has no wildcards for meta keys. Only the text keys of the value are translated,
+     * the rest is copied from the original.
+     * WPML reloads the config on the Plugins page and on its settings pages,
+     * so the fields of a new category are added there.
+     *
+     * @param array $config
+     * @return array
+     */
+    public static function wpml_config_category_fields( array $config ): array {
+
+        global $wpdb;
+
+        $slugs = $wpdb->get_col( $wpdb->prepare(
+            "SELECT DISTINCT t.slug
+            FROM {$wpdb->terms} t
+            INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_id = t.term_id
+            WHERE tt.taxonomy = %s",
+            BABE_Post_types::$categories_tax
+        ) );
+
+        foreach ( (array) $slugs as $slug ) {
+            foreach ( self::$wpml_category_fields as $prefix => $keys ) {
+
+                $config['wpml-config']['custom-fields']['custom-field'][] = [
+                    'value' => $prefix . $slug,
+                    'attr'  => [ 'action' => 'translate' ],
+                ];
+
+                $config['wpml-config']['custom-fields-texts']['key'][] = [
+                    'value' => '',
+                    'attr'  => [ 'name' => $prefix . $slug ],
+                    'key'   => self::wpml_config_keys( $keys ),
+                ];
+            }
+        }
+
+        return $config;
+    }
+
+//////////////////////////////
+    /**
+     * Converts [ '*' => [ 'title' ] ] to the nested keys of <custom-fields-texts>.
+     *
+     * @param array $keys
+     * @return array
+     */
+    private static function wpml_config_keys( array $keys ): array {
+
+        $output = [];
+
+        foreach ( $keys as $name => $sub_keys ) {
+
+            if ( is_array( $sub_keys ) ) {
+                $output[] = [
+                    'value' => '',
+                    'attr'  => [ 'name' => $name ],
+                    'key'   => self::wpml_config_keys( $sub_keys ),
+                ];
+                continue;
+            }
+
+            $output[] = [ 'value' => '', 'attr' => [ 'name' => $sub_keys ] ];
+        }
+
+        return $output;
+    }
+
+//////////////////////////////
+    /**
+     * WPML saves a translated field under the meta key of the original, like steps_hotel,
+     * but the translation reads the key with its own category slug, like steps_hotel-de.
+     * The translated value is moved to that key.
+     *
+     * @param int $master_post_id original post ID
+     * @param int $post_id        translated post ID
+     * @return void
+     */
+    private static function wpml_move_category_fields( int $master_post_id, int $post_id ): void {
+
+        $slug_from = self::get_post_category_slug( $master_post_id );
+        $slug_to   = self::get_post_category_slug( $post_id );
+
+        if ( '' === $slug_from || '' === $slug_to || $slug_from === $slug_to ) {
+            return;
+        }
+
+        foreach ( array_keys( self::$wpml_category_fields ) as $prefix ) {
+
+            $value = get_post_meta( $post_id, $prefix . $slug_from, true );
+
+            if ( '' === $value ) {
+                continue;
+            }
+
+            update_post_meta( $post_id, $prefix . $slug_to, $value );
+            delete_post_meta( $post_id, $prefix . $slug_from );
+        }
     }
 
 //////////////////////////////    

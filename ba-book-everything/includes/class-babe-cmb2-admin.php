@@ -88,6 +88,7 @@ class BABE_CMB2_admin {
         add_action( 'wp_after_insert_post', array( __CLASS__, 'wpml_clone_post_meta_fields'), 10, 4 );
         // priority 20: after WPML has copied the "copy-once" custom fields
         add_action( 'wpml_pro_translation_completed', array( __CLASS__, 'wpml_translation_completed'), 20, 1 );
+        add_action( 'icl_make_duplicate', array( __CLASS__, 'wpml_duplicate_completed' ), 10, 4 );
         add_filter( 'wpml_config_array', array( __CLASS__, 'wpml_config_category_fields' ) );
         
         add_action( 'cmb2_admin_init', array( __CLASS__, 'coupon_metabox' ), 10, 1);
@@ -1065,6 +1066,20 @@ class BABE_CMB2_admin {
     public static function cmb2_mpoints_select($field, $value, $object_id, $object_type, $field_type){
        
        $output = '';
+
+       $add_place = false;
+       $is_listed = false;
+
+       if ( BABE_Functions::is_wpml_active() ) {
+
+           // the list has the places of the current admin language, and a translation can keep the place
+           // of the original language (copied on the "+" screen, by WPML or saved before),
+           // so nothing would be selected and the browser would save the first place of the list
+           $value = (int) BABE_Functions::get_current_language_post_id( (int) $value, BABE_Post_types::$mpoints_post_type );
+
+           // a place without translation is not in the list, so it is added
+           $add_place = $value > 0 && 'publish' === get_post_status( $value );
+       }
        
        $args = array(
         'post_type'   => BABE_Post_types::$mpoints_post_type,
@@ -1080,12 +1095,13 @@ class BABE_CMB2_admin {
        
        $posts = get_posts( $args );
        
-       if ( $posts ) {
+       if ( $posts || $add_place ) {
         
         $output .= '<select class="cmb2_mpoints_select" name="'.$field_type->_name().'" id="'.$field_type->_id().'" data-conditional-id="'.$field->args['attributes']['data-conditional-id'].'" data-conditional-value="'.$field->args['attributes']['data-conditional-value'].'">';
         
         foreach ( $posts as $post ) {
             
+          $is_listed = $is_listed || $value === $post->ID;
           $children_args['post_parent'] = $post->ID;
           $children = get_children( $children_args );
           $disabled = !empty($children) ? ' disabled' : '';   
@@ -1093,10 +1109,15 @@ class BABE_CMB2_admin {
           
           if (!empty($children)){
               foreach($children as $child_post){
+                 $is_listed = $is_listed || $value === $child_post->ID;
                  $output .= '<option class="" value="'.$child_post->ID.'" '.selected( $value, $child_post->ID, false ).' data-parent="'.$post->ID.'"> - '.$child_post->post_title.'</option>';
               }
           }
           
+        }
+
+        if ( $add_place && ! $is_listed ) {
+            $output .= '<option class="" value="'.$value.'" selected="selected" data-parent="0">'.esc_html( get_post_field( 'post_title', $value ) ).'</option>';
         }
         
         $output .= '</select>';
@@ -2575,6 +2596,11 @@ class BABE_CMB2_admin {
     public static function booking_obj_metabox() {
 
         $prefix = '';
+
+        // WPML: a translation can keep the post IDs of another language, see cmb2_escape_post_ids().
+        // Without WPML the post lists get no callbacks and work as before
+        $post_ids_options_cb = BABE_Functions::is_wpml_active() ? [ __CLASS__, 'cmb2_untranslated_posts_options' ] : null;
+        $post_ids_escape_cb  = BABE_Functions::is_wpml_active() ? [ __CLASS__, 'cmb2_escape_post_ids' ] : null;
       
       ///////////sidebar metabox/////////
       
@@ -2873,6 +2899,8 @@ class BABE_CMB2_admin {
                 'id'         => $prefix . 'fees',
                 'type'       => 'multicheck',
                 'options' => $fees_options,
+                'options_cb' => $post_ids_options_cb,
+                'escape_cb'  => $post_ids_escape_cb,
                 'before_row' => array( __CLASS__, 'cmb2_before_row_header'),
                 'row_title' => __( 'Fees section', 'ba-book-everything' ),
             ) );
@@ -3187,6 +3215,8 @@ class BABE_CMB2_admin {
                         'id'         => $prefix . 'services_'.$category->slug,
                         'type'       => 'multicheck',
                         'options' => $services_options,
+                        'options_cb' => $post_ids_options_cb,
+                        'escape_cb'  => $post_ids_escape_cb,
                         'attributes' => array(
                             'data-conditional-id'    => $prefix . BABE_Post_types::$categories_tax,
                             'data-conditional-value' => $category->slug,
@@ -3205,6 +3235,8 @@ class BABE_CMB2_admin {
                         'id'         => $prefix . 'faq_'.$category->slug,
                         'type'       => 'multicheck',
                         'options' => $faq_options,
+                        'options_cb' => $post_ids_options_cb,
+                        'escape_cb'  => $post_ids_escape_cb,
                         'attributes' => array(
                             'data-conditional-id'    => $prefix . BABE_Post_types::$categories_tax,
                             'data-conditional-value' => $category->slug,
@@ -3275,6 +3307,8 @@ class BABE_CMB2_admin {
                 'id'         => $prefix . 'related_items',
                 'type' => 'pw_multiselect',
                 'options' => $related_items_options,
+                'options_cb' => $post_ids_options_cb,
+                'escape_cb'  => $post_ids_escape_cb,
                 'before_row' => array( __CLASS__, 'cmb2_before_row_header'),
                 'row_title' => __( 'Related items', 'ba-book-everything' ),
             ) );
@@ -3979,6 +4013,61 @@ class BABE_CMB2_admin {
         return $post_options;
     }
 
+//////////////////////////////
+    /**
+     * Replaces the saved post IDs of a post list field (fees, services, FAQ, related items) with their translations
+     * in the current admin language, the language of the field's options.
+     * A translation can keep the IDs of the original language (copied on the "+" screen, by WPML
+     * or saved before): they would not be checked, and saving the translation would remove them.
+     * It is the field's 'escape_cb', so it changes only the shown value, the form saves the checked (selected) IDs.
+     * The field gets it only with WPML, see booking_obj_metabox().
+     *
+     * @param mixed $value saved post IDs
+     * @return int[]
+     */
+    public static function cmb2_escape_post_ids( mixed $value ): array {
+
+        $output = [];
+
+        foreach ( (array) $value as $id ) {
+
+            $id = (int) BABE_Functions::get_current_language_post_id( (int) $id );
+
+            if ( $id > 0 ) {
+                $output[ $id ] = $id;
+            }
+        }
+
+        return array_values( $output );
+    }
+
+//////////////////////////////
+    /**
+     * Adds the checked posts that are not in the options of a post list field (fees, services, FAQ, related items),
+     * like a fee without translation in the current admin language, so saving the translation does not remove them.
+     * The edited post is not added: it is not its own related item.
+     * It is the field's 'options_cb', CMB2 puts these options before the others.
+     * The field gets it only with WPML, see booking_obj_metabox().
+     *
+     * @param CMB2_Field $field field object
+     * @return array post titles by post ID
+     */
+    public static function cmb2_untranslated_posts_options( CMB2_Field $field ): array {
+
+        $output  = [];
+        $options = (array) $field->args( 'options' );
+        $post_id = (int) $field->object_id();
+
+        foreach ( $field->escaped_value() as $id ) {
+
+            if ( $post_id !== $id && ! isset( $options[ $id ] ) && 'publish' === get_post_status( $id ) ) {
+                $output[ $id ] = get_post_field( 'post_title', $id );
+            }
+        }
+
+        return $output;
+    }
+
 ///////////////////////////////////
     /**
 	 * Get Taxonomies option list.
@@ -4249,7 +4338,7 @@ class BABE_CMB2_admin {
      * Fires when WPML saves a translation made outside the "+" screen
      * (Translation Dashboard, translation editors). WPML copies only the meta
      * from wpml-config.xml, so the rest is added here.
-     * Also called by BABE_Install::wpml_complete_translations() for translations made before.
+     * Also called by BABE_Install::wpml_complete_translations() for translations and duplicates made before.
      *
      * @param int $post_id translated post ID
      * @return void
@@ -4281,23 +4370,64 @@ class BABE_CMB2_admin {
             return;
         }
 
-        // WPML saves the translated fields under the original's meta keys
-        self::wpml_move_category_fields( $master_post_id, (int) $post->ID );
+        $is_booking_obj = BABE_Post_types::$booking_obj_post_type === $post->post_type;
+
+        // a service, fee, place or FAQ has no category and calendar
+        if ( $is_booking_obj ) {
+
+            // WPML saves the translated fields under the original's meta keys
+            self::wpml_move_category_fields( $master_post_id, (int) $post->ID );
+
+            // the category WPML made for an old duplicate has no meta, see wpml_duplicate_completed()
+            self::wpml_clone_category_meta( $master_post_id, (int) $post->ID );
+        }
 
         // the data was copied when the translation was saved the first time,
         // so what the admin changed or removed in it later is kept.
         // The calendar is the same for all translations, it is synced anyway
         if ( get_post_meta( $post->ID, self::$wpml_cloned_meta_key, true ) ) {
-            BABE_Calendar_functions::sync_two_calendars( $master_post_id, (int) $post->ID );
+
+            if ( $is_booking_obj ) {
+                BABE_Calendar_functions::sync_two_calendars( $master_post_id, (int) $post->ID );
+            }
+
             return;
         }
 
+        // a service, fee, place or FAQ gets the meta WPML does not copy, like the price type
         self::wpml_clone_booking_data( $master_post_id, (int) $post->ID, $language_details->language_code, false );
     }
 
 //////////////////////////////
     /**
-     * Copies meta, calendar and rates from the original post to its translation.
+     * Fires when WPML makes a duplicate ("Duplicate" in Translation Management or on the edit screen)
+     * and when it updates the duplicates after the original is saved, for posts of any type.
+     * WPML copies the meta and the terms only. A service, fee, place or FAQ has nothing else,
+     * but the category WPML creates for a duplicated booking object has no meta,
+     * so the booking object would have no booking rule, rates and calendar.
+     * A duplicate repeats the original, so its rates are replaced every time.
+     *
+     * @param int    $master_post_id original post ID
+     * @param string $lang           language code of the duplicate
+     * @param array  $post_array     post data of the duplicate
+     * @param int    $post_id        duplicate post ID
+     * @return void
+     */
+    public static function wpml_duplicate_completed( int $master_post_id, string $lang, array $post_array, int $post_id ): void {
+
+        if ( BABE_Post_types::$booking_obj_post_type !== get_post_type( $post_id ) ) {
+            return;
+        }
+
+        self::wpml_clone_category_meta( $master_post_id, $post_id );
+
+        // WPML has copied the meta, so only what it lacks is added, like the keys with the translated category slug
+        self::wpml_clone_booking_data( $master_post_id, $post_id, $lang, false, true );
+    }
+
+//////////////////////////////
+    /**
+     * Copies meta from the original post to its translation, and the calendar and rates of a booking object.
      *
      * @param int    $master_post_id original post ID
      * @param int    $post_id        translated post ID
@@ -4305,9 +4435,11 @@ class BABE_CMB2_admin {
      * @param bool   $replace        true on the "+" screen: the new post gets an exact copy.
      *                               false for a saved translation: only missing meta and
      *                               rates are added, so nothing edited in it is lost
+     * @param bool   $replace_rates  true for a WPML duplicate: it repeats the original,
+     *                               so its rates are replaced even if it has them
      * @return void
      */
-    private static function wpml_clone_booking_data( int $master_post_id, int $post_id, string $lang, bool $replace ): void {
+    private static function wpml_clone_booking_data( int $master_post_id, int $post_id, string $lang, bool $replace, bool $replace_rates = false ): void {
 
         // without the mark the data is copied when the translation is saved again
         if ( ! self::wpml_clone_meta( $master_post_id, $post_id, $replace ) ) {
@@ -4316,15 +4448,48 @@ class BABE_CMB2_admin {
 
         update_post_meta( $post_id, self::$wpml_cloned_meta_key, 1 );
 
+        // a service, fee, place or FAQ has only the meta
+        if ( BABE_Post_types::$booking_obj_post_type !== get_post_type( $post_id ) ) {
+            return;
+        }
+
         // clone calendar
         BABE_Calendar_functions::sync_two_calendars($master_post_id, $post_id);
 
         // a saved translation keeps its own rates
-        if ( ! $replace && ! empty( BABE_Prices::get_rates( $post_id ) ) ) {
+        if ( ! $replace && ! $replace_rates && ! empty( BABE_Prices::get_rates( $post_id ) ) ) {
             return;
         }
 
         self::wpml_clone_rates( $master_post_id, $post_id, $lang );
+    }
+
+//////////////////////////////
+    /**
+     * Copies the meta of the original's category (booking rule and the rest) to the translation's category
+     * if the translated category has no booking rule. WPML creates the category for a duplicate without the meta,
+     * and without a booking rule the booking object has no booking form.
+     * A category translated by the admin or with a translation job has the rule, so its meta is kept.
+     *
+     * @param int $master_post_id original post ID
+     * @param int $post_id        translated post ID
+     * @return void
+     */
+    private static function wpml_clone_category_meta( int $master_post_id, int $post_id ): void {
+
+        $term_id_from = (int) ( self::get_post_category_row( $master_post_id )['term_id'] ?? 0 );
+        $term_id_to   = (int) ( self::get_post_category_row( $post_id )['term_id'] ?? 0 );
+
+        if (
+            ! $term_id_from
+            || ! $term_id_to
+            || $term_id_from === $term_id_to
+            || '' !== (string) get_term_meta( $term_id_to, 'categories_booking_rule', true )
+        ) {
+            return;
+        }
+
+        BABE_Functions::clone_term_meta( $term_id_from, $term_id_to );
     }
 
 //////////////////////////////
@@ -4514,17 +4679,29 @@ class BABE_CMB2_admin {
 //////////////////////////////
     /**
      * Category slug of the post as it is saved in DB.
-     * get_the_terms() is not used: WPML replaces the term with the one of the current language.
      *
      * @param int $post_id
      * @return string
      */
     private static function get_post_category_slug( int $post_id ): string {
 
+        return (string) ( self::get_post_category_row( $post_id )['slug'] ?? '' );
+    }
+
+//////////////////////////////
+    /**
+     * Category of the post as it is saved in DB.
+     * get_the_terms() is not used: WPML replaces the term with the one of the current language.
+     *
+     * @param int $post_id
+     * @return array term_id and slug, empty if the post has no category
+     */
+    private static function get_post_category_row( int $post_id ): array {
+
         global $wpdb;
 
-        return (string) $wpdb->get_var( $wpdb->prepare(
-            "SELECT t.slug
+        return (array) $wpdb->get_row( $wpdb->prepare(
+            "SELECT t.term_id, t.slug
             FROM {$wpdb->term_relationships} tr
             INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_taxonomy_id = tr.term_taxonomy_id
             INNER JOIN {$wpdb->terms} t ON t.term_id = tt.term_id
@@ -4532,7 +4709,7 @@ class BABE_CMB2_admin {
             LIMIT 1",
             $post_id,
             BABE_Post_types::$categories_tax
-        ) );
+        ), ARRAY_A );
     }
 
 //////////////////////////////

@@ -2096,6 +2096,7 @@ class BABE_Post_types {
         }
 
         $ids = array_map( 'intval', (array)$post['related_items'] );
+        $ids = BABE_Functions::get_ids_in_post_language( $ids, self::$booking_obj_post_type, (int) $post['ID'] );
 
         $args = array(
             'post__in' => $ids,

@@ -416,6 +416,19 @@ public static function pager($max_num_pages){
 
 ///////////////////////////////////////
     /**
+     * Active WPML languages by language code.
+     * Without 'skip_missing' => 0 WPML leaves out the languages that have no translation
+     * of the current page, if its language switcher is set so.
+     *
+     * @return array[] empty without WPML
+     */
+    public static function get_wpml_languages(): array {
+
+        return (array) apply_filters( 'wpml_active_languages', null, [ 'skip_missing' => 0 ] );
+    }
+
+///////////////////////////////////////
+    /**
      * Get all languages def
      *
      * @return array [ $language_code => [

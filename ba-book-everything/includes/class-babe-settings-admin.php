@@ -2384,6 +2384,14 @@ Typically, the order number and customer name are automatically added to the ema
         );
         
         $posts = get_posts( $args2 );
+
+        // with WPML the selected page can be missing in the list, in another language or not published,
+        // and the browser would select and save the first page of the list
+        $selected_post = BABE_Functions::is_wpml_active() && $selected_page ? get_post( (int) $selected_page ) : null;
+
+        if ( $selected_post && ! in_array( $selected_post->ID, wp_list_pluck( $posts, 'ID' ), true ) ) {
+            $posts[] = $selected_post;
+        }
         
         $post_options = '';
         if ( $posts ) {

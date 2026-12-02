@@ -59,6 +59,13 @@ class BABE_Settings {
         add_action( 'init', array( __CLASS__, 'init_rating_criteria') );
         
         add_action( 'init', array( __CLASS__, 'init_unitegallery_settings') );
+
+        // with WPML BA Settings are saved in the option of the admin's language,
+        // the settings shared by all languages are copied from it to the other languages
+        if ( BABE_Functions::is_wpml_active() ) {
+            add_action( 'add_option_' . self::$option_name, array( __CLASS__, 'share_added_options' ), 10, 2 );
+            add_action( 'update_option_' . self::$option_name, array( __CLASS__, 'share_updated_options' ), 10, 3 );
+        }
 	}
 
     public static function init_settings(): void
@@ -82,31 +89,46 @@ class BABE_Settings {
      * Get saved settings of the current language.
      * A language added after the plugin was installed has no settings yet,
      * so the default language's settings are used until BA Settings are saved in it.
+     * The plugin pages are replaced with their translations in the current language,
+     * and a page not selected in the current language is taken from the default language.
      *
      * @return array
      */
-    private static function get_saved_settings(): array {
+    public static function get_saved_settings(): array {
 
         $saved = get_option( self::$option_name );
 
-        if ( ! empty( $saved ) && is_array( $saved ) ) {
-            return $saved;
-        }
+        $default_option_name = self::get_option_name( BABE_Functions::get_default_language() );
 
-        // option names use two letters, and WPML may give a code like pt-br
-        $default_option_name = 'babe_settings_' . strtolower( substr( BABE_Functions::get_default_language(), 0, 2 ) );
-
-        if ( $default_option_name === self::$option_name ) {
-            return [];
-        }
-
-        $saved = get_option( $default_option_name );
+        $default = $default_option_name === self::$option_name ? [] : get_option( $default_option_name );
+        $default = is_array( $default ) ? $default : [];
 
         if ( empty( $saved ) || ! is_array( $saved ) ) {
-            return [];
+            $saved = $default;
         }
 
-        $page_options = apply_filters( 'babe_settings_page_options', [
+        foreach ( self::get_page_options() as $page_option ) {
+
+            $page_id = ! empty( $saved[ $page_option ] ) ? (int) $saved[ $page_option ] : (int) ( $default[ $page_option ] ?? 0 );
+
+            if ( $page_id ) {
+                // the page in the current language, or the original page if it is not translated
+                $saved[ $page_option ] = (int) apply_filters( 'wpml_object_id', $page_id, 'page', true );
+            }
+        }
+
+        return $saved;
+    }
+
+    ////////////////////////////////////
+    /**
+     * Settings keys of the plugin pages.
+     *
+     * @return string[]
+     */
+    public static function get_page_options(): array {
+
+        return (array) apply_filters( 'babe_settings_page_options', [
             'search_result_page',
             'services_page',
             'checkout_page',
@@ -117,15 +139,123 @@ class BABE_Settings {
             'customer_confirmation_page',
             'all_items_page',
         ] );
+    }
 
-        foreach ( $page_options as $page_option ) {
-            if ( ! empty( $saved[ $page_option ] ) ) {
-                // the page in the current language, or the original page if it is not translated
-                $saved[ $page_option ] = (int) apply_filters( 'wpml_object_id', (int) $saved[ $page_option ], 'page', true );
-            }
+    ////////////////////////////////////
+    /**
+     * Settings keys that are the same in all languages, like the captcha of the login and register forms.
+     *
+     * @return string[]
+     */
+    public static function get_shared_options(): array {
+
+        return (array) apply_filters( 'babe_settings_shared_options', [
+            'captcha_type',
+            'recaptcha_site_key',
+            'recaptcha_secret_key',
+            'recaptcha_score',
+            'turnstile_site_key',
+            'turnstile_secret_key',
+        ] );
+    }
+
+    ////////////////////////////////////
+    /**
+     * Copies the shared settings from BA Settings saved in a language for the first time.
+     *
+     * @param string $option option name
+     * @param mixed  $value  saved settings
+     * @return void
+     */
+    public static function share_added_options( string $option, mixed $value ): void {
+
+        if ( is_array( $value ) ) {
+            self::share_options( $value, $option );
+        }
+    }
+
+    ////////////////////////////////////
+    /**
+     * Copies the shared settings from the saved BA Settings to the other languages.
+     *
+     * @param mixed  $old_value settings before the update
+     * @param mixed  $value     saved settings
+     * @param string $option    option name
+     * @return void
+     */
+    public static function share_updated_options( mixed $old_value, mixed $value, string $option ): void {
+
+        if ( is_array( $value ) ) {
+            self::share_options( $value, $option );
+        }
+    }
+
+    ////////////////////////////////////
+    /**
+     * Copies the shared settings, like the captcha, to BA Settings of all active languages,
+     * so a setting saved in one language works in all of them.
+     * A language without its own settings uses the default language's ones, so it is skipped.
+     * The option the settings come from is skipped: updating it would sanitize BA Settings once more.
+     *
+     * @param array  $settings         settings with the shared values
+     * @param string $from_option_name option the settings come from
+     * @return void
+     */
+    public static function share_options( array $settings, string $from_option_name ): void {
+
+        $shared = array_intersect_key( $settings, array_flip( self::get_shared_options() ) );
+
+        if ( empty( $shared ) ) {
+            return;
         }
 
-        return $saved;
+        foreach ( self::get_languages_option_names() as $option_name ) {
+
+            if ( $option_name === $from_option_name ) {
+                continue;
+            }
+
+            $language_settings = get_option( $option_name );
+
+            if ( is_array( $language_settings ) ) {
+                update_option( $option_name, array_merge( $language_settings, $shared ) );
+            }
+        }
+    }
+
+    ////////////////////////////////////
+    /**
+     * Option names of BA Settings of the active languages, the default language first.
+     *
+     * @return string[]
+     */
+    public static function get_languages_option_names(): array {
+
+        $language_codes = array_merge(
+            [ BABE_Functions::get_default_language() ],
+            array_keys( BABE_Functions::get_wpml_languages() )
+        );
+
+        $option_names = [];
+
+        foreach ( $language_codes as $language_code ) {
+            $option_names[] = self::get_option_name( (string) $language_code );
+        }
+
+        return array_values( array_unique( $option_names ) );
+    }
+
+    ////////////////////////////////////
+    /**
+     * Option name of BA Settings of the language.
+     * Option names use two letters, and WPML may give a code like pt-br.
+     *
+     * @param string $language_code
+     * @return string
+     */
+    public static function get_option_name( string $language_code ): string {
+
+        return 'babe_settings_' . strtolower( substr( $language_code, 0, 2 ) );
     }
 
     ////////////////////////////////////
@@ -462,9 +592,10 @@ Your order has been canceled:', 'ba-book-everything'),
         return apply_filters( 'babe_get_active_payment_methods', $payment_methods_arr, $order_id );
     }
 
-    public static function is_payment_method_available( string $method): bool
+    public static function is_payment_method_available( string $method ): bool
     {
-        return in_array($method, self::$settings['payment_methods']);
+        $active_payment_methods = self::get_active_payment_methods();
+        return isset( $active_payment_methods[ $method ] );
     }
 
     public static function get_my_account_page_url( array $args = [] ): string

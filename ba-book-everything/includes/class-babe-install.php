@@ -25,8 +25,14 @@ class BABE_Install {
     // DB version set by wpml_complete_translations()
     private static $babe_wpml_translations_db_version = '1.8.36';
 
-    // lock of wpml_complete_translations()
+    // DB version set by wpml_create_pages_translations() and wpml_share_settings()
+    private static $babe_wpml_pages_db_version = '1.8.38';
+
+    // lock of the WPML upgrades
     private static $wpml_translations_lock = 'babe_wpml_complete_translations_lock';
+
+    // plugin translations by locale, see translate_page_title()
+    private static $pages_mo = [];
     
 //////////////////////////////
     /**
@@ -49,6 +55,8 @@ class BABE_Install {
         add_action( 'init', array( __CLASS__, 'check_version' ), 5);
         add_action( 'init', array( __CLASS__, 'load_textdomain' ));
         add_action( 'after_setup_theme', array( __CLASS__, 'setup_thumbnails' ), 10 );
+        // a language added in WPML gets its plugin pages
+        add_action( 'wpml_update_active_languages', array( __CLASS__, 'wpml_create_pages_translations' ) );
 
         add_filter( 'extra_plugin_headers', function ( array $headers ) {
             $headers[] = self::PLUGIN_VERSION_TESTED_HEADER;
@@ -428,6 +436,18 @@ ADD KEY is_default (is_default)" );
             add_action( 'wp_loaded', array( __CLASS__, 'wpml_translations_upgraded' ), 20 );
         }
 
+        // the lock is shared, so after the upgrade above this one runs in the next request
+        if (
+            version_compare( $babe_db_version, self::$babe_wpml_pages_db_version, '<' )
+            && self::wpml_translations_lock()
+        ){
+            // duplicates made before got no plugin data, see BABE_CMB2_admin::wpml_duplicate_completed()
+            add_action( 'wp_loaded', array( __CLASS__, 'wpml_complete_translations' ), 10 );
+            add_action( 'wp_loaded', array( __CLASS__, 'wpml_create_pages_translations' ), 10 );
+            add_action( 'wp_loaded', array( __CLASS__, 'wpml_share_settings' ), 10 );
+            add_action( 'wp_loaded', array( __CLASS__, 'wpml_pages_upgraded' ), 20 );
+        }
+
         // just reset
         delete_option('BABE_db_upgrading');
 
@@ -437,8 +457,9 @@ ADD KEY is_default (is_default)" );
 //////////////////////////////
     /**
      * Adds the original's data to WPML translations made with the Translation Dashboard
-     * before the plugin copied it there. Without it, a translated booking object uses
+     * or with "Duplicate" before the plugin copied it there. Without it, a translated booking object uses
      * the translated services, fees and places, and they have no price type or address.
+     * A duplicate gets its rates, calendar and category meta here too.
      * Every processed translation gets a mark, so a stopped request is continued by the next one.
      *
      * @return void
@@ -474,7 +495,7 @@ ADD KEY is_default (is_default)" );
 
 //////////////////////////////
     /**
-     * Takes the lock of wpml_complete_translations().
+     * Takes the lock of the WPML upgrades.
      * add_option() fails if the option exists, so only one request runs it.
      * A lock older than 10 minutes is left by a stopped request and is taken again.
      *
@@ -505,6 +526,176 @@ ADD KEY is_default (is_default)" );
 
         update_option( 'BABE_db_version', self::$babe_wpml_translations_db_version );
         delete_option( self::$wpml_translations_lock );
+    }
+
+//////////////////////////////
+    /**
+     * Saves the DB version after wpml_create_pages_translations() and wpml_share_settings() and removes the lock.
+     *
+     * @return void
+     */
+    public static function wpml_pages_upgraded(): void {
+
+        update_option( 'BABE_db_version', self::$babe_wpml_pages_db_version );
+        delete_option( self::$wpml_translations_lock );
+    }
+
+//////////////////////////////
+    /**
+     * Creates the missing translations of the plugin pages in the active WPML languages,
+     * so each language has its own search result, checkout, My account and other pages.
+     * A translation gets the original's content and slug, and the title in its language
+     * if the original has the plugin's title. The admin can translate the rest in WPML.
+     * Runs on activation, on the DB upgrade and when the active WPML languages change.
+     *
+     * @return void
+     */
+    public static function wpml_create_pages_translations(): void {
+
+        if ( ! BABE_Functions::is_wpml_active() ) {
+            return;
+        }
+
+        $languages = BABE_Functions::get_wpml_languages();
+
+        if ( count( $languages ) < 2 ) {
+            return;
+        }
+
+        $settings         = BABE_Settings::get_saved_settings();
+        $current_language = apply_filters( 'wpml_current_language', null );
+
+        foreach ( BABE_Settings::get_page_options() as $page_option ) {
+
+            $page = empty( $settings[ $page_option ] ) ? null : get_post( (int) $settings[ $page_option ] );
+
+            if ( ! $page || 'page' !== $page->post_type ) {
+                continue;
+            }
+
+            $language_details = apply_filters( 'wpml_element_language_details', null, [
+                'element_id'   => $page->ID,
+                'element_type' => 'page',
+            ] );
+
+            if ( empty( $language_details->trid ) ) {
+                continue;
+            }
+
+            $translations = (array) apply_filters( 'wpml_get_element_translations', null, $language_details->trid, 'post_page' );
+
+            foreach ( $languages as $language_code => $language ) {
+
+                if ( isset( $translations[ $language_code ] ) || self::has_own_page( $page_option, $language_code ) ) {
+                    continue;
+                }
+
+                // WPML checks the slug among the pages of the current language, so the translation keeps the original's slug
+                do_action( 'wpml_switch_language', $language_code );
+
+                $translation_id = wp_insert_post( [
+                    'post_type'      => 'page',
+                    'post_status'    => $page->post_status,
+                    'post_author'    => $page->post_author,
+                    'post_name'      => $page->post_name,
+                    'post_title'     => self::translate_page_title( $page->post_title, (string) ( $language['default_locale'] ?? '' ) ),
+                    'post_content'   => $page->post_content,
+                    'comment_status' => 'closed',
+                ] );
+
+                if ( ! $translation_id ) {
+                    continue;
+                }
+
+                do_action( 'wpml_set_element_language_details', [
+                    'element_id'           => $translation_id,
+                    'element_type'         => 'post_page',
+                    'trid'                 => $language_details->trid,
+                    'language_code'        => $language_code,
+                    'source_language_code' => $language_details->source_language_code ?: $language_details->language_code,
+                ] );
+            }
+        }
+
+        do_action( 'wpml_switch_language', $current_language );
+    }
+
+//////////////////////////////
+    /**
+     * Checks if BA Settings of the language have a page of this language for the option:
+     * the admin made it before and did not link it to the original in WPML, so it is kept.
+     *
+     * @param string $page_option   settings key of the page
+     * @param string $language_code WPML language code
+     * @return bool
+     */
+    private static function has_own_page( string $page_option, string $language_code ): bool {
+
+        $settings = get_option( BABE_Settings::get_option_name( $language_code ) );
+
+        if ( ! is_array( $settings ) || empty( $settings[ $page_option ] ) ) {
+            return false;
+        }
+
+        return $language_code === apply_filters( 'wpml_element_language_code', null, [
+            'element_id'   => (int) $settings[ $page_option ],
+            'element_type' => 'page',
+        ] );
+    }
+
+//////////////////////////////
+    /**
+     * Translates a title of the plugin page with the plugin's translation file of the locale.
+     * The file has the default titles only, so a title changed by the admin stays as it is.
+     *
+     * @param string $title
+     * @param string $locale locale of the language, like es_ES
+     * @return string
+     */
+    private static function translate_page_title( string $title, string $locale ): string {
+
+        if ( ! isset( self::$pages_mo[ $locale ] ) ) {
+
+            self::$pages_mo[ $locale ] = new MO();
+
+            // the files are named by the locale or by its two letters, see load_textdomain()
+            foreach ( array_unique( [ $locale, substr( $locale, 0, 2 ) ] ) as $file_locale ) {
+
+                $file = BABE_PLUGIN_DIR . '/languages/ba-book-everything-' . $file_locale . '.mo';
+
+                if ( '' !== $file_locale && is_readable( $file ) && self::$pages_mo[ $locale ]->import_from_file( $file ) ) {
+                    break;
+                }
+            }
+        }
+
+        return self::$pages_mo[ $locale ]->translate( $title );
+    }
+
+//////////////////////////////
+    /**
+     * Makes the shared settings, like the captcha, the same in BA Settings of all languages.
+     * Before 1.8.39 they were saved per language, so the captcha chosen in one language
+     * stayed off in the others. They are taken from the default language,
+     * or from a language with the captcha on if it is off in the default one.
+     *
+     * @return void
+     */
+    public static function wpml_share_settings(): void {
+
+        if ( ! BABE_Functions::is_wpml_active() ) {
+            return;
+        }
+
+        foreach ( BABE_Settings::get_languages_option_names() as $option_name ) {
+
+            $settings = get_option( $option_name );
+
+            if ( is_array( $settings ) && ! empty( $settings['captcha_type'] ) && 'disabled' !== $settings['captcha_type'] ) {
+                BABE_Settings::share_options( $settings, $option_name );
+                return;
+            }
+        }
     }
 
 //////////////////////////////
@@ -590,6 +781,7 @@ ADD KEY is_default (is_default)" );
        self::create_page('admin-confirmation', 'admin_confirmation_page', __('Admin confirmation', 'ba-book-everything'));
        self::create_page('customer-confirmation', 'customer_confirmation_page', __('Customer confirmation', 'ba-book-everything'));
        self::create_page_all_items();
+       self::wpml_create_pages_translations();
 
         BABE_API::add_endpoint();
        

@@ -2805,14 +2805,11 @@ class BABE_Order {
         $order_id = absint($args['order_id']);
 
          if (
-             (
+             !self::is_order_valid($order_id, $args['order_num'], $args['order_hash'])
+             || (
                  $args['action'] !== 'to_pay'
-                 && (
-                     $args['action'] !== 'to_av_confirm'
-                     || self::get_order_availability_confirmation_mode($order_id) === 'auto'
-                 )
+                 && $args['action'] !== 'to_av_confirm'
              )
-             || !self::is_order_valid($order_id, $args['order_num'], $args['order_hash'])
          ){
              return;
          }
@@ -2825,12 +2822,25 @@ class BABE_Order {
              && $args['email'] === $args['email_check'] && $args['phone']
          ;
          $check = apply_filters('babe_order_to_pay_ready', $check, $args);
+         $order_availability_confirmation_mode = self::get_order_availability_confirmation_mode($order_id);
 
          if (
              !$check
              || (
                  $order_status !== 'draft'
                  && $order_status !== 'payment_expected'
+             )
+             || (
+                 $args['action'] === 'to_av_confirm'
+                 && (
+                     $order_availability_confirmation_mode === 'auto'
+                     || $order_status !== 'draft'
+                 )
+             )
+             || (
+                 $args['action'] === 'to_pay'
+                 && $order_status === 'draft'
+                 && $order_availability_confirmation_mode !== 'auto'
              )
          ){
              return;
@@ -2872,6 +2882,7 @@ class BABE_Order {
          $current_url = BABE_Settings::get_checkout_page_url($url_args);
          $url_args['current_action'] = 'to_confirm';
          $success_url = BABE_Settings::get_confirmation_page_url($url_args);
+         $active_payment_methods = BABE_Settings::get_active_payment_methods();
 
          if ( $total_amount == 0 ){
              // order is free or coupon have covered full price.
@@ -2879,8 +2890,11 @@ class BABE_Order {
              do_action('babe_order_completed', $order_id);
              wp_safe_redirect($success_url);
 
-         } elseif ($args['action'] === 'to_pay' && isset($args['payment']['payment_method'])) {
-
+         } elseif (
+             $args['action'] === 'to_pay'
+             && isset($args['payment']['payment_method'])
+             && isset( $active_payment_methods[ $args['payment']['payment_method'] ] )
+         ) {
              do_action('babe_order_before_to_pay', $order_id, $args['payment']['payment_method'], $args);
 
              //// do payment actions

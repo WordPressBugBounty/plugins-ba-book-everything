@@ -4,7 +4,7 @@ Tags: booking, tours, properties, yachts, rental
 Requires at least: 6.0
 Requires PHP: 8.1
 Tested up to: 7.2
-Stable tag: 1.8.38
+Stable tag: 1.8.39
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -89,6 +89,9 @@ Automatic updates should work smoothly, but we still recommend you back up your 
 1. [Send us a request](https://ba-booking.com/)
 
 == Changelog ==
+
+= 1.8.39 =
+* Security update: fixed an issue that allowed manual order confirmation to be skipped for orders with zero amount. Reported by Priyanshu Kumar Thakur, https://github.com/gravion-ux
 
 = 1.8.38 =
 * Security update: fixed a vulnerability that allowed manual order confirmation to be skipped. Reported by kta1kri, https://github.com/kta1kri

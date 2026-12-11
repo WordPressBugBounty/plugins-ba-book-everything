@@ -2884,7 +2884,7 @@ class BABE_Order {
          $success_url = BABE_Settings::get_confirmation_page_url($url_args);
          $active_payment_methods = BABE_Settings::get_active_payment_methods();
 
-         if ( $total_amount == 0 ){
+         if ( $total_amount == 0 && $order_availability_confirmation_mode === 'auto' ){
              // order is free or coupon have covered full price.
              self::update_order_status($order_id, 'payment_received');
              do_action('babe_order_completed', $order_id);

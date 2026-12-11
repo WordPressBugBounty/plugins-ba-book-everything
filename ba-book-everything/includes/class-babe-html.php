@@ -4412,15 +4412,22 @@ class BABE_html {
                  ';
                                  
             } else {
-                
-                $payment_details_text = sprintf(__('You could pay after the items availability confirmation! <br> Confirmation will be sent to your e-mail. <br> Amount to pay online will be %s.', 'ba-book-everything'), BABE_Currency::get_currency_price($prepaid_amount, $currency));
-                $payment_details_text = apply_filters('babe_checkout_payment_details_before_av_check', $payment_details_text, BABE_Currency::get_currency_price($prepaid_amount, $currency), $args);
-                
-                $payment_fields .= '<h2>'.__('Payment details', 'ba-book-everything').'</h2>
+
+                $order_total = BABE_Order::get_order_total_amount($order_id);
+                $prepaid_received = BABE_Order::get_order_prepaid_received($order_id) - BABE_Order::get_order_refunded_amount($order_id);
+
+                $amount_to_pay = $order_total - $prepaid_received;
+
+                if( $amount_to_pay > 0 ){
+                    $payment_details_text = sprintf(__('You could pay after the items availability confirmation! <br> Confirmation will be sent to your e-mail. <br> Amount to pay online will be %s.', 'ba-book-everything'), BABE_Currency::get_currency_price($prepaid_amount, $currency));
+                    $payment_details_text = apply_filters('babe_checkout_payment_details_before_av_check', $payment_details_text, BABE_Currency::get_currency_price($prepaid_amount, $currency), $args);
+
+                    $payment_fields .= '<h2>'.__('Payment details', 'ba-book-everything').'</h2>
                  <div class="payment_group payment_details_before_av_check">
                  '.$payment_details_text.'
                  </div>
                  ';
+                }
                 
             }  ///// if $action
             

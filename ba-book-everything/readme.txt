@@ -4,7 +4,7 @@ Tags: booking, tours, properties, yachts, rental
 Requires at least: 6.0
 Requires PHP: 8.1
 Tested up to: 7.2
-Stable tag: 1.8.39
+Stable tag: 1.8.40
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -69,7 +69,7 @@ When using our products, russian audiences may encounter unexpected behavior.
 = Minimum Requirements =
 
 * PHP 8.1 or greater
-* MySQL 5.7 / MariaDB 10 or greater is recommended
+* MySQL 8 / MariaDB 10 or greater is recommended
 
 = Installation =
 
@@ -89,6 +89,9 @@ Automatic updates should work smoothly, but we still recommend you back up your 
 1. [Send us a request](https://ba-booking.com/)
 
 == Changelog ==
+
+= 1.8.40 =
+* Security update: fixed an issue that allowed unauthenticated visitors to register new customer user accounts regardless of the "Anyone can register" setting. Reported by nic01as, https://github.com/nic01aszzz
 
 = 1.8.39 =
 * Security update: fixed an issue that allowed manual order confirmation to be skipped for orders with zero amount. Reported by Priyanshu Kumar Thakur, https://github.com/gravion-ux
